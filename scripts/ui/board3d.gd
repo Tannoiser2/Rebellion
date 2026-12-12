@@ -45,6 +45,8 @@ var _drag := false
 var _drag_moved := 0.0
 var _pan := false
 var _touches := {}
+var tocco := ToccoMappa.new()   # gesti con le dita (modulo comune della ludoteca)
+var _ultimo_tocco := 0
 var _pinch_d := 0.0
 var _pinch_ang := 0.0
 var _pinch_mid := Vector2.ZERO
@@ -766,7 +768,59 @@ func _pan_by(rel: Vector2) -> void:
 	_focus_t.z = clampf(_focus_t.z, -10, 11)
 
 
+## clic (o tocco semplice): prima i bersagli evidenziati, poi i sistemi
+func _clic_in(pos: Vector2) -> void:
+	var k := _pick(pos)
+	if k != "":
+		target_clicked.emit(k)
+	else:
+		var s := _pick(pos, false)
+		if s != "":
+			system_clicked.emit(s)
+
+
+## spostamento col dito: il punto del tavolo sotto il dito lo segue
+func _sposta_dita(da: Vector2, a: Vector2) -> void:
+	var p0: Variant = _a_terra(da)
+	var p1: Variant = _a_terra(a)
+	if p0 == null or p1 == null:
+		return
+	var d: Vector3 = p0 - p1
+	_focus_t += Vector3(d.x, 0, d.z)
+	_focus_t.x = clampf(_focus_t.x, -17, 17)
+	_focus_t.z = clampf(_focus_t.z, -10, 11)
+
+
+## punto del piano del tabellone sotto un punto dello schermo (null se fuori)
+func _a_terra(sp: Vector2) -> Variant:
+	var o := cam.project_ray_origin(sp)
+	var d := cam.project_ray_normal(sp)
+	if absf(d.y) < 0.0001 or (-o.y / d.y) < 0.0:
+		return null
+	return o + d * (-o.y / d.y)
+
+
 func _unhandled_input(ev: InputEvent) -> void:
+	# dita: un dito sposta, due dita pizzicano (zoom), girano la vista nello stesso verso delle
+	# dita e, salendo o scendendo insieme, la inclinano; dopo un gesto a due dita il dito
+	# rimasto non sposta la mappa finché non si alzano tutte le dita
+	var g := tocco.evento(ev)
+	if not g.is_empty():
+		if g["clic"]:
+			var ora := Time.get_ticks_msec()
+			if ora - _ultimo_tocco < 350 and _pick(g["centro"]) == "":
+				reset_view()   # doppio tocco nel vuoto: vista iniziale
+			_ultimo_tocco = ora
+			_clic_in(g["centro"])
+		_dist_t = clampf(_dist_t / g["zoom"], 4.0, 34.0)
+		if not flat:
+			_yaw_t += rad_to_deg(g["ruota"])                                                 # la mappa gira come le dita
+			_pitch_t = clampf(_pitch_t + g["inclina"] * rad_to_deg(0.004), 22.0, 89.0)     # dita che salgono: vista più radente
+		if g["sposta"] != Vector2.ZERO:
+			_sposta_dita(g["centro"] - g["sposta"], g["centro"])
+		return
+	if ToccoMappa.mouse_finto(ev):
+		return   # il mouse simulato dal tocco tace: il tocco è già gestito sopra
 	if ev is InputEventMouseButton:
 		var mb := ev as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
@@ -781,13 +835,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 				_drag_moved = 0.0
 			else:
 				if _drag and _drag_moved < 8.0:
-					var k := _pick(mb.position)
-					if k != "":
-						target_clicked.emit(k)
-					else:
-						var s := _pick(mb.position, false)
-						if s != "":
-							system_clicked.emit(s)
+					_clic_in(mb.position)
 				_drag = false
 		elif mb.button_index == MOUSE_BUTTON_RIGHT or mb.button_index == MOUSE_BUTTON_MIDDLE:
 			_pan = mb.pressed
@@ -807,33 +855,6 @@ func _unhandled_input(ev: InputEvent) -> void:
 			if k2 != hover_key:
 				hover_key = k2
 				target_hovered.emit(k2)
-	elif ev is InputEventScreenTouch:
-		var stt := ev as InputEventScreenTouch
-		if stt.pressed:
-			_touches[stt.index] = stt.position
-		else:
-			_touches.erase(stt.index)
-		_pinch_d = 0.0
-	elif ev is InputEventScreenDrag:
-		var sd := ev as InputEventScreenDrag
-		_touches[sd.index] = sd.position
-		if _touches.size() >= 2:
-			var ks := _touches.keys()
-			var d2: float = (_touches[ks[0]] as Vector2).distance_to(_touches[ks[1]])
-			var a: Vector2 = _touches[ks[0]]
-			var b: Vector2 = _touches[ks[1]]
-			var mid := (a + b) / 2.0
-			var ang := (b - a).angle()
-			if _pinch_d > 0.0:
-				# pizzico: zoom; due dita che ruotano: rotazione; due dita che scorrono: spostamento
-				_dist_t = clampf(_dist_t * _pinch_d / maxf(1.0, d2), 4.0, 34.0)
-				if not flat:
-					_yaw_t += rad_to_deg(wrapf(ang - _pinch_ang, -PI, PI))
-				_pan_by(mid - _pinch_mid)
-			_pinch_d = d2
-			_pinch_ang = ang
-			_pinch_mid = mid
-			_drag_moved = 99.0
 	elif ev is InputEventMagnifyGesture:
 		zoom(1.0 / (ev as InputEventMagnifyGesture).factor)
 	elif ev is InputEventPanGesture:
